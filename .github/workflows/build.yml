@@ -1,0 +1,487 @@
+name: Build CCTV TV APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create project files
+        run: |
+          mkdir -p app app/src/main app/src/main/java/com/cctv/tv app/src/main/res/drawable app/src/main/res/values
+          cat > app/build.gradle.kts <<'EOF_CCTV'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.cctv.tv"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.cctv.tv"
+                  minSdk = 23
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              buildTypes {
+                  release {
+                      isMinifyEnabled = false
+                  }
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+              lint {
+                  abortOnError = false
+                  checkReleaseBuilds = false
+              }
+          }
+
+          dependencies {
+              implementation("androidx.media3:media3-exoplayer:1.4.1")
+              implementation("androidx.media3:media3-exoplayer-rtsp:1.4.1")
+              implementation("androidx.media3:media3-ui:1.4.1")
+          }
+          EOF_CCTV
+          cat > app/src/main/AndroidManifest.xml <<'EOF_CCTV'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+
+              <uses-feature
+                  android:name="android.software.leanback"
+                  android:required="false" />
+              <uses-feature
+                  android:name="android.hardware.touchscreen"
+                  android:required="false" />
+
+              <application
+                  android:allowBackup="false"
+                  android:banner="@drawable/banner"
+                  android:icon="@drawable/ic_launcher"
+                  android:label="@string/app_name"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:configChanges="orientation|screenSize|keyboardHidden|keyboard|navigation|uiMode|screenLayout|smallestScreenSize|density"
+                      android:exported="true"
+                      android:screenOrientation="landscape"
+                      android:windowSoftInputMode="stateHidden|adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                          <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_CCTV
+          cat > app/src/main/java/com/cctv/tv/Cfg.kt <<'EOF_CCTV'
+          package com.cctv.tv
+
+          import android.content.Context
+          import android.net.Uri
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          /** DVR connection details + the RTSP URLs used by CP Plus / Dahua recorders. */
+          data class Cfg(
+              val ip: String,
+              val port: String,
+              val user: String,
+              val pass: String,
+              val channels: Int
+          ) {
+              private fun base(): String =
+                  "rtsp://" + Uri.encode(user) + ":" + Uri.encode(pass) + "@" + ip + ":" + port
+
+              /** sub = true gives the light "SD" stream, false gives the main "HD" stream. */
+              fun live(ch: Int, sub: Boolean): String =
+                  base() + "/cam/realmonitor?channel=" + ch + "&subtype=" + (if (sub) 1 else 0)
+
+              fun playback(ch: Int, startMs: Long, endMs: Long): String =
+                  base() + "/cam/playback?channel=" + ch +
+                      "&starttime=" + stamp(startMs) + "&endtime=" + stamp(endMs)
+
+              private fun stamp(ms: Long): String =
+                  SimpleDateFormat("yyyy_MM_dd_HH_mm_ss", Locale.US).format(Date(ms))
+
+              fun save(ctx: Context) {
+                  ctx.getSharedPreferences("cctv", Context.MODE_PRIVATE).edit()
+                      .putString("ip", ip)
+                      .putString("port", port)
+                      .putString("user", user)
+                      .putString("pass", pass)
+                      .putInt("ch", channels)
+                      .apply()
+              }
+
+              companion object {
+                  fun load(ctx: Context): Cfg {
+                      val p = ctx.getSharedPreferences("cctv", Context.MODE_PRIVATE)
+                      return Cfg(
+                          p.getString("ip", "") ?: "",
+                          p.getString("port", "554") ?: "554",
+                          p.getString("user", "admin") ?: "admin",
+                          p.getString("pass", "") ?: "",
+                          p.getInt("ch", 8)
+                      )
+                  }
+              }
+          }
+          EOF_CCTV
+          cat > app/src/main/java/com/cctv/tv/MainActivity.kt <<'EOF_CCTV'
+          package com.cctv.tv
+
+          import android.app.Activity
+          import android.os.Bundle
+          import android.view.KeyEvent
+          import android.view.View
+          import android.view.WindowManager
+
+          interface Screen {
+              val view: View
+              fun onShown() {}
+              fun onKey(code: Int): Boolean = false
+              fun onBack(): Boolean = false
+              fun onStopped() {}
+              fun onStarted() {}
+              fun release() {}
+          }
+
+          class MainActivity : Activity() {
+              private var screen: Screen? = null
+              private var stopped = false
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  showLogin()
+              }
+
+              private fun show(s: Screen) {
+                  screen?.release()
+                  screen = s
+                  setContentView(s.view)
+                  s.onShown()
+              }
+
+              fun showLogin() = show(LoginScreen(this))
+              fun showGrid(cfg: Cfg, sel: Int) = show(GridScreen(this, cfg, sel))
+              fun showFull(cfg: Cfg, ch: Int) = show(FullScreen(this, cfg, ch))
+              fun showPlaybackSetup(cfg: Cfg) = show(PlaybackSetupScreen(this, cfg))
+              fun showPlayback(cfg: Cfg, ch: Int, startMs: Long) = show(PlaybackScreen(this, cfg, ch, startMs))
+
+              override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+                  if (screen?.onKey(keyCode) == true) return true
+                  return super.onKeyDown(keyCode, event)
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onBackPressed() {
+                  if (screen?.onBack() == true) return
+                  super.onBackPressed()
+              }
+
+              override fun onStop() {
+                  super.onStop()
+                  stopped = true
+                  screen?.onStopped()
+              }
+
+              override fun onStart() {
+                  super.onStart()
+                  if (stopped) {
+                      stopped = false
+                      screen?.onStarted()
+                  }
+              }
+
+              override fun onDestroy() {
+                  screen?.release()
+                  super.onDestroy()
+              }
+          }
+          EOF_CCTV
+          cat > app/src/main/java/com/cctv/tv/Screens.kt <<'EOF_CCTV'
+          package com.cctv.tv
+
+          import android.graphics.Color
+          import android.os.Handler
+          import android.os.Looper
+          import android.text.InputType
+          import android.view.Gravity
+          import android.view.KeyEvent
+          import android.view.View
+          import android.view.ViewGroup
+          import android.view.inputmethod.EditorInfo
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import java.text.SimpleDateFormat
+          import java.util.Calendar
+          import java.util.Date
+          import java.util.Locale
+
+          private const val BG = 0xFF10131A.toInt()
+          private const val BLUE = 0xFF1E88E5.toInt()
+
+          private fun overlayText(act: MainActivity, size: Float): TextView {
+              val t = TextView(act)
+              t.setTextColor(Color.WHITE)
+              t.setTextSize(size)
+              t.setBackgroundColor(0x99000000.toInt())
+              t.setPadding(act.dp(10), act.dp(6), act.dp(10), act.dp(6))
+              return t
+          }
+
+          /* ------------------------------------------------------------------ */
+          /* 1. LOGIN                                                            */
+          /* ------------------------------------------------------------------ */
+          class LoginScreen(private val act: MainActivity) : Screen {
+              private val cfg = Cfg.load(act)
+              private val ipField = makeField("DVR IP address (example 192.168.1.50)", cfg.ip, InputType.TYPE_CLASS_TEXT)
+              private val portField = makeField("RTSP port (default 554)", cfg.port, InputType.TYPE_CLASS_NUMBER)
+              private val userField = makeField("Username", cfg.user, InputType.TYPE_CLASS_TEXT)
+              private val passField = makeField(
+                  "Password", cfg.pass,
+                  InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
+              )
+              private val chField = makeField("Number of cameras", cfg.channels.toString(), InputType.TYPE_CLASS_NUMBER)
+              private val error = TextView(act)
+
+              override val view: View = build()
+
+              private fun makeField(hintText: String, value: String, type: Int): EditText {
+                  val e = EditText(act)
+                  e.setHint(hintText)
+                  e.setHintTextColor(0xFF8A93A3.toInt())
+                  e.setTextColor(Color.WHITE)
+                  e.setTextSize(20f)
+                  e.setInputType(type)
+                  e.setImeOptions(EditorInfo.IME_ACTION_NEXT)
+                  e.setText(value)
+                  e.setPadding(act.dp(16), act.dp(12), act.dp(16), act.dp(12))
+                  e.setBackground(focusBg(act))
+                  return e
+              }
+
+              private fun makeButton(label: String, onClick: () -> Unit): Button {
+                  val b = Button(act)
+                  b.setText(label)
+                  b.setAllCaps(false)
+                  b.setTextColor(Color.WHITE)
+                  b.setTextSize(20f)
+                  b.setBackground(focusBg(act))
+                  b.setOnClickListener { onClick() }
+                  return b
+              }
+
+              private fun build(): View {
+                  val col = LinearLayout(act)
+                  col.orientation = LinearLayout.VERTICAL
+                  col.gravity = Gravity.CENTER_HORIZONTAL
+                  col.setPadding(act.dp(24), act.dp(20), act.dp(24), act.dp(20))
+
+                  val title = TextView(act)
+                  title.text = "CCTV Viewer"
+                  title.setTextSize(30f)
+                  title.setTextColor(Color.WHITE)
+                  col.addView(title)
+
+                  val fields = listOf(ipField, portField, userField, passField, chField)
+                  for (f in fields) {
+                      val lp = LinearLayout.LayoutParams(act.dp(560), WRAP)
+                      lp.topMargin = act.dp(8)
+                      col.addView(f, lp)
+                  }
+
+                  error.setTextColor(0xFFFF8A80.toInt())
+                  error.setTextSize(16f)
+                  col.addView(error)
+
+                  val row = LinearLayout(act)
+                  row.orientation = LinearLayout.HORIZONTAL
+                  val lp1 = LinearLayout.LayoutParams(act.dp(270), WRAP)
+                  lp1.rightMargin = act.dp(20)
+                  row.addView(makeButton("Live View") { go(false) }, lp1)
+                  row.addView(makeButton("Playback") { go(true) }, LinearLayout.LayoutParams(act.dp(270), WRAP))
+                  val rowLp = LinearLayout.LayoutParams(WRAP, WRAP)
+                  rowLp.topMargin = act.dp(12)
+                  col.addView(row, rowLp)
+
+                  val scroll = ScrollView(act)
+                  scroll.setBackgroundColor(BG)
+                  scroll.addView(col, FrameLayout.LayoutParams(MATCH, WRAP))
+                  return scroll
+              }
+
+              private fun go(playback: Boolean) {
+                  val ip = ipField.text.toString().trim()
+                  val port = portField.text.toString().trim()
+                  val user = userField.text.toString().trim()
+                  val pass = passField.text.toString()
+                  val ch = chField.text.toString().trim().toIntOrNull()
+                  if (ip.isEmpty() || port.toIntOrNull() == null || user.isEmpty() || ch == null || ch < 1 || ch > 32) {
+                      error.text = "Please fill IP, port, username and number of cameras."
+                      return
+                  }
+                  val c = Cfg(ip, port, user, pass, ch)
+                  c.save(act)
+                  if (playback) act.showPlaybackSetup(c) else act.showGrid(c, 0)
+              }
+
+              override fun onShown() {
+                  ipField.requestFocus()
+              }
+          }
+
+          /* ------------------------------------------------------------------ */
+          /* 2. GRID (4 cameras per page, sub-stream)                            */
+          /* ------------------------------------------------------------------ */
+          class GridScreen(
+              private val act: MainActivity,
+              private val cfg: Cfg,
+              startSel: Int
+          ) : Screen {
+              private var sel = startSel.coerceIn(0, cfg.channels - 1)
+              private var page = -1
+              private val cells = ArrayList<StreamView>()
+              private val frames = ArrayList<FrameLayout>()
+              private val rows = listOf(LinearLayout(act), LinearLayout(act))
+              private val handler = Handler(Looper.getMainLooper())
+              private val hint = overlayText(act, 15f)
+
+              override val view: View = build()
+
+              private fun build(): View {
+                  val root = FrameLayout(act)
+                  root.setBackgroundColor(Color.BLACK)
+                  root.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS)
+
+                  val grid = LinearLayout(act)
+                  grid.orientation = LinearLayout.VERTICAL
+                  for (r in rows) {
+                      r.orientation = LinearLayout.HORIZONTAL
+                      grid.addView(r, LinearLayout.LayoutParams(MATCH, 0, 1f))
+                  }
+                  root.addView(grid, MATCH, MATCH)
+
+                  hint.text = "Arrows: select   OK: full screen   1-9: jump to camera   Back: login"
+                  root.addView(hint, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+                  handler.postDelayed({ hint.visibility = View.GONE }, 8000)
+                  return root
+              }
+
+              override fun onShown() {
+                  showPage(sel / 4)
+              }
+
+              private fun showPage(p: Int) {
+                  page = p
+                  for (c in cells) c.release()
+                  cells.clear()
+                  frames.clear()
+                  for (r in rows) r.removeAllViews()
+                  val pad = act.dp(5)
+                  for (i in 0 until 4) {
+                      val ch = p * 4 + i + 1
+                      val frame = FrameLayout(act)
+                      frame.setPadding(pad, pad, pad, pad)
+                      if (ch <= cfg.channels) {
+                          val sv = StreamView(act, "CH " + ch, false, true)
+                          frame.addView(sv.root, MATCH, MATCH)
+                          val tag = overlayText(act, 16f)
+                          tag.text = "CH " + ch
+                          frame.addView(tag, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
+                          cells.add(sv)
+                          sv.start(cfg.live(ch, true))
+                      }
+                      frames.add(frame)
+                      rows[i / 2].addView(frame, LinearLayout.LayoutParams(0, MATCH, 1f))
+                  }
+                  updateHighlight()
+              }
+
+              private fun updateHighlight() {
+                  for (i in frames.indices) {
+                      frames[i].setBackgroundColor(if (i == sel % 4) BLUE else Color.BLACK)
+                  }
+              }
+
+              private fun move(newSel: Int) {
+                  sel = newSel
+                  if (sel / 4 != page) showPage(sel / 4) else updateHighlight()
+              }
+
+              override fun onKey(code: Int): Boolean {
+                  val n = cfg.channels
+                  if (code == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                      move((sel + 1) % n)
+                  } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                      move((sel + n - 1) % n)
+                  } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                      if (sel % 4 < 2 && sel + 2 < n) move(sel + 2)
+                  } else if (code == KeyEvent.KEYCODE_DPAD_UP) {
+                      if (sel % 4 >= 2) move(sel - 2)
+                  } else if (code == KeyEvent.KEYCODE_DPAD_CENTER || code == KeyEvent.KEYCODE_ENTER ||
+                      code == KeyEvent.KEYCODE_NUMPAD_ENTER
+                  ) {
+                      act.showFull(cfg, sel + 1)
+                  } else if (code >= KeyEvent.KEYCODE_1 && code <= KeyEvent.KEYCODE_9) {
+                      val c = code - KeyEvent.KEYCODE_0
+                      if (c <= n) act.showFull(cfg, c)
+                  } else {
+                      return false
+                  }
+                  return true
+              }
+
+              override fun onBack(): Boolean {
+                  act.showLogin()
+                  return true
+              }
+
+              override fun onStopped() {
+                  for (c in cells) c.stop()
+              }
+
+              override fun onStarted() {
+                  for (c in cells) c.restart()
+              }
+
+              override fun release() {
+                  handler.removeCallbacksAndMessages(null)
+                  for (c in cells) c.release()
+              }
+          }
+
+          /* ------------------------------------------------------------------ */
+          /* 3. FULL SCREEN LIVE                                                 */
+          /* ------------------------------------------------------------------ */
+          class FullScreen(
+              private val act: MainActivity,
+              private val cfg: Cfg,
+              private var ch: Int
+          ) : Screen {
+              private var hd = true
+              private val stream = StreamView(act, "CH " + ch, true, true)
+              private val info = overlayText(act, 20f)
+              private val handler = Han
