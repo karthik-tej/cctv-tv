@@ -566,5 +566,145 @@ class PlaybackSetupScreen(
     override fun onShown() {
         chRow.requestFocus()
     }
+    override fun onBack(): Boolean {
+        act.showConnected(cfg)
+        return true
+    }
+}
 
-    override fun onBa
+/* ------------------------------------------------------------------ */
+/* 5. PLAYBACK PLAYER (with Speed 0.25x-8x + quick jump)               */
+/* ------------------------------------------------------------------ */
+class PlaybackScreen(
+    private val act: MainActivity,
+    private val cfg: Cfg,
+    private val ch: Int,
+    startMs: Long
+) : Screen {
+    private var baseMs = startMs
+    private var savedMs = startMs
+    private var speedIdx = 2 // 1.0x
+    private val stream = StreamView(act, "Playback CH $ch", true, false)
+    private val info = overlayText(act, 18f)
+    private val speedBar = LinearLayout(act)
+    private val speedBtn = Button(act)
+    private val liveBtn = Button(act)
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            refreshInfo()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override val view: View = build()
+
+    private fun build(): View {
+        val root = FrameLayout(act)
+        root.setBackgroundColor(Color.BLACK)
+        root.addView(stream.root, MATCH, MATCH)
+        root.addView(info, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
+
+        speedBar.orientation = LinearLayout.HORIZONTAL
+        speedBar.gravity = Gravity.CENTER
+        speedBar.setPadding(act.dp(16), act.dp(10), act.dp(16), act.dp(20))
+
+        speedBtn.text = "Speed: ${speedLabel(SPEEDS[speedIdx])}"
+        speedBtn.isAllCaps = false
+        speedBtn.setTextColor(Color.WHITE)
+        speedBtn.setTextSize(18f)
+        speedBtn.setPadding(act.dp(24), act.dp(10), act.dp(24), act.dp(10))
+        speedBtn.background = focusBg(act)
+        speedBtn.setOnClickListener { cycleSpeed() }
+
+        liveBtn.text = "Back to Live"
+        liveBtn.isAllCaps = false
+        liveBtn.setTextColor(Color.WHITE)
+        liveBtn.setTextSize(18f)
+        liveBtn.setPadding(act.dp(24), act.dp(10), act.dp(24), act.dp(10))
+        liveBtn.background = redFocusBg(act)
+        liveBtn.setOnClickListener { act.showFull(cfg, ch) }
+
+        val sLp = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = act.dp(16) }
+        speedBar.addView(speedBtn, sLp)
+        speedBar.addView(liveBtn, LinearLayout.LayoutParams(WRAP, WRAP))
+
+        root.addView(speedBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        return root
+    }
+
+    private fun cycleSpeed() {
+        speedIdx = (speedIdx + 1) % SPEEDS.size
+        val s = SPEEDS[speedIdx]
+        stream.setSpeed(s)
+        speedBtn.text = "Speed: ${speedLabel(s)}"
+        refreshInfo()
+    }
+
+    private fun currentMs(): Long = baseMs + stream.positionMs()
+
+    private fun begin(fromMs: Long) {
+        val now = System.currentTimeMillis()
+        val from = Math.min(fromMs, now - 10000L)
+        baseMs = from
+        val end = Math.min(from + 4 * 3600000L, now)
+        stream.setSpeed(SPEEDS[speedIdx])
+        stream.start(cfg.playback(ch, from, end))
+        refreshInfo()
+    }
+
+    private fun jump(deltaMs: Long) {
+        begin(currentMs() + deltaMs)
+    }
+
+    private fun refreshInfo() {
+        val t = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(currentMs()))
+        info.text = "PLAYBACK CH $ch   $t   ${speedLabel(SPEEDS[speedIdx])}" +
+            (if (stream.isPaused()) "   [PAUSED]" else "") +
+            "\nLeft/Right: -/+ 30s   Up/Down: +/- 5 min   OK: pause   Back: live"
+    }
+
+    override fun onShown() {
+        begin(baseMs)
+        handler.postDelayed(tick, 1000)
+        speedBtn.requestFocus()
+    }
+
+    override fun onKey(code: Int): Boolean {
+        if (code == KeyEvent.KEYCODE_DPAD_UP) {
+            jump(300000L)
+            return true
+        } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            jump(-300000L)
+            return true
+        } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+            cycleSpeed()
+            return true
+        } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
+            stream.togglePause()
+            refreshInfo()
+            return true
+        }
+        return false
+    }
+
+    override fun onBack(): Boolean {
+        act.showFull(cfg, ch)
+        return true
+    }
+
+    override fun onStopped() {
+        savedMs = currentMs()
+        stream.stop()
+    }
+
+    override fun onStarted() {
+        begin(savedMs)
+    }
+
+    override fun release() {
+        handler.removeCallbacksAndMessages(null)
+        stream.release()
+    }
+}
+    
