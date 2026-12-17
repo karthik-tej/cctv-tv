@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -209,7 +210,7 @@ class LoginScreen(private val act: MainActivity) : Screen {
         }
         val c = Cfg(ip, port, user, pass, ch)
         c.save(act)
-        if (playback) act.showPlaybackSetup(c) else act.showGrid(c, 0)
+        if (playback) act.showPlaybackSetup(c, 1) else act.showGrid(c, 0)
     }
 
     override fun onShown() {
@@ -218,7 +219,7 @@ class LoginScreen(private val act: MainActivity) : Screen {
 }
 
 /* ------------------------------------------------------------------ */
-/* 2. GRID (4 cameras per page, full 16:9 edge-to-edge TV fit)         */
+/* 2. GRID (4 cameras per page, full 16:9 edge-to-edge TV fit, HD)     */
 /* ------------------------------------------------------------------ */
 class GridScreen(
     private val act: MainActivity,
@@ -276,7 +277,7 @@ class GridScreen(
                 tag.text = "CH $ch"
                 frame.addView(tag, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
                 cells.add(sv)
-                sv.start(cfg.live(ch, true))
+                sv.start(cfg.live(ch, false))
             }
             frames.add(frame)
             rows[i / 2].addView(frame, LinearLayout.LayoutParams(0, MATCH, 1f))
@@ -338,7 +339,7 @@ class GridScreen(
 }
 
 /* ------------------------------------------------------------------ */
-/* 3. FULL SCREEN LIVE (with bottom RED Playback button + Speed)       */
+/* 3. FULL SCREEN LIVE (HD default + RED Playback button + Speed)      */
 /* ------------------------------------------------------------------ */
 class FullScreen(
     private val act: MainActivity,
@@ -375,8 +376,9 @@ class FullScreen(
         playbackBtn.setTextColor(Color.WHITE)
         playbackBtn.setTextSize(20f)
         playbackBtn.setPadding(act.dp(32), act.dp(12), act.dp(32), act.dp(12))
+        playbackBtn.background = redFocusBg(act)
         playbackBtn.setOnClickListener {
-            act.showPlaybackSetup(cfg)
+            act.showPlaybackSetup(cfg, ch)
         }
 
         speedBtn.text = "Speed: ${speedLabel(SPEEDS[speedIdx])}"
@@ -478,14 +480,15 @@ class FullScreen(
 }
 
 /* ------------------------------------------------------------------ */
-/* 4. PLAYBACK MENU (optional advanced picker)                         */
+/* 4. PLAYBACK MENU (locked to the selected camera)                    */
 /* ------------------------------------------------------------------ */
 class PlaybackSetupScreen(
     private val act: MainActivity,
-    private val cfg: Cfg
+    private val cfg: Cfg,
+    private val initialCh: Int = 1
 ) : Screen {
     private val nowCal = Calendar.getInstance()
-    private val chRow = ValueRow(act, "Camera", 1, cfg.channels, 1, 1, true) { "CH $it" }
+    private val lockedCh = initialCh.coerceIn(1, cfg.channels)
     private val dayRow = ValueRow(act, "Date", -30, 0, 1, 0, false) { dayLabel(it) }
     private val hourRow = ValueRow(
         act, "Hour", 0, 23, 1, Math.max(0, nowCal.get(Calendar.HOUR_OF_DAY) - 1), true
@@ -509,7 +512,7 @@ class PlaybackSetupScreen(
         col.setPadding(act.dp(24), act.dp(20), act.dp(24), act.dp(20))
 
         val title = TextView(act)
-        title.text = "Playback"
+        title.text = "Playback — CH $lockedCh"
         title.setTextSize(30f)
         title.setTextColor(Color.WHITE)
         col.addView(title)
@@ -520,14 +523,14 @@ class PlaybackSetupScreen(
         sub.setTextColor(0xFF8A93A3.toInt())
         col.addView(sub)
 
-        for (r in listOf(chRow, dayRow, hourRow, minRow)) {
+        for (r in listOf(dayRow, hourRow, minRow)) {
             val lp = LinearLayout.LayoutParams(act.dp(560), WRAP)
             lp.topMargin = act.dp(10)
             col.addView(r, lp)
         }
 
         val play = Button(act)
-        play.text = "Play"
+        play.text = "Play CH $lockedCh"
         play.isAllCaps = false
         play.setTextColor(Color.WHITE)
         play.setTextSize(22f)
@@ -558,20 +561,21 @@ class PlaybackSetupScreen(
             msg.text = "Please choose a time in the past."
             return
         }
-        act.showPlayback(cfg, chRow.value, c.timeInMillis)
+        act.showPlayback(cfg, lockedCh, c.timeInMillis)
     }
 
     override fun onShown() {
-        chRow.requestFocus()
+        dayRow.requestFocus()
     }
+
     override fun onBack(): Boolean {
-        act.showConnected(cfg)
+        act.showFull(cfg, lockedCh)
         return true
     }
 }
 
 /* ------------------------------------------------------------------ */
-/* 5. PLAYBACK PLAYER (with Speed 0.25x-8x + quick jump)               */
+/* 5. PLAYBACK PLAYER (24h timeline + -15s/+15s + smooth D-pad nav)    */
 /* ------------------------------------------------------------------ */
 class PlaybackScreen(
     private val act: MainActivity,
@@ -585,7 +589,7 @@ class PlaybackScreen(
     private val stream = StreamView(act, "Playback CH $ch", true, false)
     private val info = overlayText(act, 18f)
     private val bottomBox = LinearLayout(act)
-    private val seekBar = android.widget.SeekBar(act)
+    private val seekBar = SeekBar(act)
     private val timeText = TextView(act)
     private val controlsRow = LinearLayout(act)
     private val rwBtn = Button(act)
@@ -615,18 +619,6 @@ class PlaybackScreen(
         return c.timeInMillis
     }
 
-    private fun makeCtrl(label: String, bg: android.graphics.drawable.Drawable, onClick: () -> Unit): Button {
-        val b = Button(act)
-        b.text = label
-        b.isAllCaps = false
-        b.setTextColor(Color.WHITE)
-        b.setTextSize(16f)
-        b.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
-        b.background = bg
-        b.setOnClickListener { onClick() }
-        return b
-    }
-
     private fun build(): View {
         val root = FrameLayout(act)
         root.setBackgroundColor(Color.BLACK)
@@ -650,17 +642,17 @@ class PlaybackScreen(
         seekBar.max = 1440
         seekBar.progressDrawable?.setTint(RED)
         seekBar.thumb?.setTint(RED)
-        seekBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+        seekBar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
                     val target = dayStartMs(currentMs()) + progress * 60000L
                     timeText.text = SimpleDateFormat("HH:mm", Locale.US).format(Date(target))
                 }
             }
-            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {
+            override fun onStartTrackingTouch(sb: SeekBar?) {
                 isScrubbing = true
             }
-            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+            override fun onStopTrackingTouch(sb: SeekBar?) {
                 isScrubbing = false
                 val target = dayStartMs(currentMs()) + (sb?.progress ?: 0) * 60000L
                 begin(target)
@@ -674,13 +666,13 @@ class PlaybackScreen(
         controlsRow.gravity = Gravity.CENTER
         controlsRow.setPadding(0, act.dp(8), 0, 0)
 
-        rwBtn.text = "<< -10s"
+        rwBtn.text = "<< -15s"
         rwBtn.isAllCaps = false
         rwBtn.setTextColor(Color.WHITE)
         rwBtn.setTextSize(16f)
         rwBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
         rwBtn.background = focusBg(act)
-        rwBtn.setOnClickListener { jump(-10000L) }
+        rwBtn.setOnClickListener { jump(-15000L) }
 
         playPauseBtn.text = "Pause"
         playPauseBtn.isAllCaps = false
@@ -693,13 +685,13 @@ class PlaybackScreen(
             refreshInfo()
         }
 
-        ffBtn.text = "+10s >>"
+        ffBtn.text = "+15s >>"
         ffBtn.isAllCaps = false
         ffBtn.setTextColor(Color.WHITE)
         ffBtn.setTextSize(16f)
         ffBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
         ffBtn.background = focusBg(act)
-        ffBtn.setOnClickListener { jump(10000L) }
+        ffBtn.setOnClickListener { jump(15000L) }
 
         speedBtn.text = "Speed: ${speedLabel(SPEEDS[speedIdx])}"
         speedBtn.isAllCaps = false
@@ -769,17 +761,11 @@ class PlaybackScreen(
     override fun onShown() {
         begin(baseMs)
         handler.postDelayed(tick, 1000)
-        seekBar.requestFocus()
+        playPauseBtn.requestFocus()
     }
 
     override fun onKey(code: Int): Boolean {
-        if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !seekBar.isFocused) {
-            jump(10000L)
-            return true
-        } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && !seekBar.isFocused) {
-            jump(-10000L)
-            return true
-        } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
+        if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
             cycleSpeed()
             return true
         } else if (code == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE) {
