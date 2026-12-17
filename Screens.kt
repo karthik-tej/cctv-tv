@@ -277,7 +277,7 @@ class GridScreen(
                 tag.text = "CH $ch"
                 frame.addView(tag, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
                 cells.add(sv)
-                sv.start(cfg.live(ch, false))
+                sv.start(cfg.live(ch, true))
             }
             frames.add(frame)
             rows[i / 2].addView(frame, LinearLayout.LayoutParams(0, MATCH, 1f))
