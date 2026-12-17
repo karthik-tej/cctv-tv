@@ -1,77 +1,153 @@
 package com.cctv.tv
 
-import android.app.Activity
-import android.os.Bundle
-import android.view.KeyEvent
+import android.content.Context
+import android.graphics.Color
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
 import android.view.View
-import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.rtsp.RtspMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 
-interface Screen {
-    val view: View
-    fun onShown() {}
-    fun onKey(code: Int): Boolean = false
-    fun onBack(): Boolean = false
-    fun onStopped() {}
-    fun onStarted() {}
-    fun release() {}
-}
+/** One video picture: a player + a small status text. Reconnects by itself on errors. */
+class StreamView(
+    private val ctx: Context,
+    var label: String,
+    private val audio: Boolean,
+    private val autoRetry: Boolean
+) {
+    val root = FrameLayout(ctx)
+    private val playerView = PlayerView(ctx)
+    private val status = TextView(ctx)
+    private val handler = Handler(Looper.getMainLooper())
+    private var player: ExoPlayer? = null
+    private var url: String? = null
+    private var released = false
+    private var speed = 1.0f
+    private val retry = Runnable { restart() }
 
-class MainActivity : Activity() {
-    private var screen: Screen? = null
-    private var stopped = false
+    init {
+        root.setBackgroundColor(Color.BLACK)
+        playerView.setUseController(false)
+        playerView.setFocusable(false)
+        playerView.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FILL
+        root.addView(playerView, MATCH, MATCH)
+        status.setTextColor(Color.WHITE)
+        status.setTextSize(14f)
+        status.setBackgroundColor(0x99000000.toInt())
+        status.setPadding(ctx.dp(8), ctx.dp(4), ctx.dp(8), ctx.dp(4))
+        status.setGravity(Gravity.CENTER)
+        root.addView(status, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.CENTER))
+    }
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val saved = Cfg.load(this)
-        if (saved.ip.isNotEmpty() && saved.user.isNotEmpty()) {
-            showConnected(saved)
+    private fun setStatus(t: String?) {
+        if (t == null) {
+            status.visibility = View.GONE
         } else {
-            showLogin()
+            status.text = t
+            status.visibility = View.VISIBLE
         }
     }
 
-    private fun show(s: Screen) {
-        screen?.release()
-        screen = s
-        setContentView(s.view)
-        s.onShown()
-    }
+    fun start(newUrl: String) {
+        if (released) return
+        url = newUrl
+        handler.removeCallbacks(retry)
+        stopPlayer()
+        setStatus("Connecting $label ...")
 
-    fun showConnected(cfg: Cfg) = show(ConnectedScreen(this, cfg))
-    fun showLogin() = show(LoginScreen(this))
-    fun showGrid(cfg: Cfg, sel: Int) = show(GridScreen(this, cfg, sel))
-    fun showFull(cfg: Cfg, ch: Int) = show(FullScreen(this, cfg, ch))
-    fun showPlaybackSetup(cfg: Cfg) = show(PlaybackSetupScreen(this, cfg))
-    fun showPlayback(cfg: Cfg, ch: Int, startMs: Long) = show(PlaybackScreen(this, cfg, ch, startMs))
-
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (screen?.onKey(keyCode) == true) return true
-        return super.onKeyDown(keyCode, event)
-    }
-
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (screen?.onBack() == true) return
-        super.onBackPressed()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        stopped = true
-        screen?.onStopped()
-    }
-
-    override fun onStart() {
-        super.onStart()
-        if (stopped) {
-            stopped = false
-            screen?.onStarted()
+        val p = ExoPlayer.Builder(ctx).build()
+        if (!audio) {
+            p.setTrackSelectionParameters(
+                p.getTrackSelectionParameters().buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .build()
+            )
         }
+        p.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) {
+                    setStatus(null)
+                    p.setPlaybackParameters(PlaybackParameters(speed))
+                } else if (state == Player.STATE_BUFFERING) {
+                    setStatus("Loading $label ...")
+                } else if (state == Player.STATE_ENDED) {
+                    setStatus("End of stream")
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (autoRetry && !released) {
+                    setStatus("$label: ${error.errorCodeName} - retrying")
+                    handler.postDelayed(retry, 4000)
+                } else {
+                    setStatus("$label: ${error.errorCodeName}")
+                }
+            }
+        })
+
+        val source = RtspMediaSource.Factory()
+            .setForceUseRtpTcp(true)
+            .setTimeoutMs(15000)
+            .createMediaSource(MediaItem.fromUri(newUrl))
+        p.setMediaSource(source)
+        p.setPlaybackParameters(PlaybackParameters(speed))
+        p.setPlayWhenReady(true)
+        p.prepare()
+        playerView.setPlayer(p)
+        player = p
     }
 
-    override fun onDestroy() {
-        screen?.release()
-        super.onDestroy()
+    fun setSpeed(newSpeed: Float) {
+        speed = newSpeed
+        player?.setPlaybackParameters(PlaybackParameters(speed))
+    }
+
+    fun getSpeed(): Float = speed
+
+    fun restart() {
+        val u = url
+        if (u != null) start(u)
+    }
+
+    fun togglePause() {
+        val p = player ?: return
+        p.setPlayWhenReady(!p.playWhenReady)
+    }
+
+    fun isPaused(): Boolean {
+        val p = player ?: return false
+        return !p.playWhenReady
+    }
+
+    fun positionMs(): Long {
+        val p = player ?: return 0L
+        return p.currentPosition
+    }
+
+    fun stop() {
+        handler.removeCallbacks(retry)
+        stopPlayer()
+    }
+
+    fun release() {
+        released = true
+        handler.removeCallbacksAndMessages(null)
+        stopPlayer()
+    }
+
+    private fun stopPlayer() {
+        playerView.setPlayer(null)
+        player?.release()
+        player = null
     }
 }
