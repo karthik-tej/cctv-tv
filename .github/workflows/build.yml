@@ -1,3 +1,4 @@
+
 name: Build CCTV TV APK
 on:
   push:
@@ -9,6 +10,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Unzip project
         run: unzip -o project.zip
+      - name: Apply updated Kotlin files
+        run: |
+          cp -f MainActivity.kt app/src/main/java/com/cctv/tv/MainActivity.kt
+          cp -f StreamView.kt app/src/main/java/com/cctv/tv/StreamView.kt
+          cp -f Screens.kt app/src/main/java/com/cctv/tv/Screens.kt
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
