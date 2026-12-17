@@ -42,7 +42,7 @@ class MainActivity : Activity() {
     fun showLogin() = show(LoginScreen(this))
     fun showGrid(cfg: Cfg, sel: Int) = show(GridScreen(this, cfg, sel))
     fun showFull(cfg: Cfg, ch: Int) = show(FullScreen(this, cfg, ch))
-    fun showPlaybackSetup(cfg: Cfg) = show(PlaybackSetupScreen(this, cfg))
+    fun showPlaybackSetup(cfg: Cfg, initialCh: Int = 1) = show(PlaybackSetupScreen(this, cfg, initialCh))
     fun showPlayback(cfg: Cfg, ch: Int, startMs: Long) = show(PlaybackScreen(this, cfg, ch, startMs))
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
