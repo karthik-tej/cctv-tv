@@ -375,10 +375,8 @@ class FullScreen(
         playbackBtn.setTextColor(Color.WHITE)
         playbackBtn.setTextSize(20f)
         playbackBtn.setPadding(act.dp(32), act.dp(12), act.dp(32), act.dp(12))
-        playbackBtn.background = redFocusBg(act)
         playbackBtn.setOnClickListener {
-            val oneHourAgo = System.currentTimeMillis() - 3600000L
-            act.showPlayback(cfg, ch, oneHourAgo)
+            act.showPlaybackSetup(cfg)
         }
 
         speedBtn.text = "Speed: ${speedLabel(SPEEDS[speedIdx])}"
@@ -586,10 +584,18 @@ class PlaybackScreen(
     private var speedIdx = 2 // 1.0x
     private val stream = StreamView(act, "Playback CH $ch", true, false)
     private val info = overlayText(act, 18f)
-    private val speedBar = LinearLayout(act)
+    private val bottomBox = LinearLayout(act)
+    private val seekBar = android.widget.SeekBar(act)
+    private val timeText = TextView(act)
+    private val controlsRow = LinearLayout(act)
+    private val rwBtn = Button(act)
+    private val playPauseBtn = Button(act)
+    private val ffBtn = Button(act)
     private val speedBtn = Button(act)
     private val liveBtn = Button(act)
     private val handler = Handler(Looper.getMainLooper())
+    private var isScrubbing = false
+
     private val tick = object : Runnable {
         override fun run() {
             refreshInfo()
@@ -599,37 +605,127 @@ class PlaybackScreen(
 
     override val view: View = build()
 
+    private fun dayStartMs(ms: Long): Long {
+        val c = Calendar.getInstance()
+        c.timeInMillis = ms
+        c.set(Calendar.HOUR_OF_DAY, 0)
+        c.set(Calendar.MINUTE, 0)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        return c.timeInMillis
+    }
+
+    private fun makeCtrl(label: String, bg: android.graphics.drawable.Drawable, onClick: () -> Unit): Button {
+        val b = Button(act)
+        b.text = label
+        b.isAllCaps = false
+        b.setTextColor(Color.WHITE)
+        b.setTextSize(16f)
+        b.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
+        b.background = bg
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
     private fun build(): View {
         val root = FrameLayout(act)
         root.setBackgroundColor(Color.BLACK)
         root.addView(stream.root, MATCH, MATCH)
         root.addView(info, FrameLayout.LayoutParams(WRAP, WRAP, Gravity.TOP or Gravity.START))
 
-        speedBar.orientation = LinearLayout.HORIZONTAL
-        speedBar.gravity = Gravity.CENTER
-        speedBar.setPadding(act.dp(16), act.dp(10), act.dp(16), act.dp(20))
+        bottomBox.orientation = LinearLayout.VERTICAL
+        bottomBox.setBackgroundColor(0xBB000000.toInt())
+        bottomBox.setPadding(act.dp(24), act.dp(10), act.dp(24), act.dp(16))
+
+        // YouTube-style timeline (0 to 1440 minutes = full 24h day)
+        val barRow = LinearLayout(act)
+        barRow.orientation = LinearLayout.HORIZONTAL
+        barRow.gravity = Gravity.CENTER_VERTICAL
+
+        timeText.setTextColor(Color.WHITE)
+        timeText.setTextSize(15f)
+        timeText.setPadding(0, 0, act.dp(12), 0)
+        barRow.addView(timeText)
+
+        seekBar.max = 1440
+        seekBar.progressDrawable?.setTint(RED)
+        seekBar.thumb?.setTint(RED)
+        seekBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                if (fromUser) {
+                    val target = dayStartMs(currentMs()) + progress * 60000L
+                    timeText.text = SimpleDateFormat("HH:mm", Locale.US).format(Date(target))
+                }
+            }
+            override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {
+                isScrubbing = true
+            }
+            override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+                isScrubbing = false
+                val target = dayStartMs(currentMs()) + (sb?.progress ?: 0) * 60000L
+                begin(target)
+            }
+        })
+        barRow.addView(seekBar, LinearLayout.LayoutParams(0, WRAP, 1f))
+        bottomBox.addView(barRow, LinearLayout.LayoutParams(MATCH, WRAP))
+
+        // Controls row
+        controlsRow.orientation = LinearLayout.HORIZONTAL
+        controlsRow.gravity = Gravity.CENTER
+        controlsRow.setPadding(0, act.dp(8), 0, 0)
+
+        rwBtn.text = "<< -10s"
+        rwBtn.isAllCaps = false
+        rwBtn.setTextColor(Color.WHITE)
+        rwBtn.setTextSize(16f)
+        rwBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
+        rwBtn.background = focusBg(act)
+        rwBtn.setOnClickListener { jump(-10000L) }
+
+        playPauseBtn.text = "Pause"
+        playPauseBtn.isAllCaps = false
+        playPauseBtn.setTextColor(Color.WHITE)
+        playPauseBtn.setTextSize(16f)
+        playPauseBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
+        playPauseBtn.background = focusBg(act)
+        playPauseBtn.setOnClickListener {
+            stream.togglePause()
+            refreshInfo()
+        }
+
+        ffBtn.text = "+10s >>"
+        ffBtn.isAllCaps = false
+        ffBtn.setTextColor(Color.WHITE)
+        ffBtn.setTextSize(16f)
+        ffBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
+        ffBtn.background = focusBg(act)
+        ffBtn.setOnClickListener { jump(10000L) }
 
         speedBtn.text = "Speed: ${speedLabel(SPEEDS[speedIdx])}"
         speedBtn.isAllCaps = false
         speedBtn.setTextColor(Color.WHITE)
-        speedBtn.setTextSize(18f)
-        speedBtn.setPadding(act.dp(24), act.dp(10), act.dp(24), act.dp(10))
+        speedBtn.setTextSize(16f)
+        speedBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
         speedBtn.background = focusBg(act)
         speedBtn.setOnClickListener { cycleSpeed() }
 
         liveBtn.text = "Back to Live"
         liveBtn.isAllCaps = false
         liveBtn.setTextColor(Color.WHITE)
-        liveBtn.setTextSize(18f)
-        liveBtn.setPadding(act.dp(24), act.dp(10), act.dp(24), act.dp(10))
+        liveBtn.setTextSize(16f)
+        liveBtn.setPadding(act.dp(18), act.dp(8), act.dp(18), act.dp(8))
         liveBtn.background = redFocusBg(act)
         liveBtn.setOnClickListener { act.showFull(cfg, ch) }
 
-        val sLp = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = act.dp(16) }
-        speedBar.addView(speedBtn, sLp)
-        speedBar.addView(liveBtn, LinearLayout.LayoutParams(WRAP, WRAP))
+        val gap = LinearLayout.LayoutParams(WRAP, WRAP).apply { rightMargin = act.dp(10) }
+        controlsRow.addView(rwBtn, gap)
+        controlsRow.addView(playPauseBtn, gap)
+        controlsRow.addView(ffBtn, gap)
+        controlsRow.addView(speedBtn, gap)
+        controlsRow.addView(liveBtn, LinearLayout.LayoutParams(WRAP, WRAP))
 
-        root.addView(speedBar, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        bottomBox.addView(controlsRow, LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(bottomBox, FrameLayout.LayoutParams(MATCH, WRAP, Gravity.BOTTOM))
         return root
     }
 
@@ -658,24 +754,30 @@ class PlaybackScreen(
     }
 
     private fun refreshInfo() {
-        val t = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(currentMs()))
+        val ms = currentMs()
+        val t = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date(ms))
+        playPauseBtn.text = if (stream.isPaused()) "Play" else "Pause"
         info.text = "PLAYBACK CH $ch   $t   ${speedLabel(SPEEDS[speedIdx])}" +
-            (if (stream.isPaused()) "   [PAUSED]" else "") +
-            "\nLeft/Right: -/+ 30s   Up/Down: +/- 5 min   OK: pause   Back: live"
+            (if (stream.isPaused()) "   [PAUSED]" else "")
+        if (!isScrubbing) {
+            timeText.text = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date(ms))
+            val mins = ((ms - dayStartMs(ms)) / 60000L).toInt().coerceIn(0, 1440)
+            seekBar.progress = mins
+        }
     }
 
     override fun onShown() {
         begin(baseMs)
         handler.postDelayed(tick, 1000)
-        speedBtn.requestFocus()
+        seekBar.requestFocus()
     }
 
     override fun onKey(code: Int): Boolean {
-        if (code == KeyEvent.KEYCODE_DPAD_UP) {
-            jump(300000L)
+        if (code == KeyEvent.KEYCODE_DPAD_RIGHT && !seekBar.isFocused) {
+            jump(10000L)
             return true
-        } else if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
-            jump(-300000L)
+        } else if (code == KeyEvent.KEYCODE_DPAD_LEFT && !seekBar.isFocused) {
+            jump(-10000L)
             return true
         } else if (code == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD) {
             cycleSpeed()
@@ -707,4 +809,3 @@ class PlaybackScreen(
         stream.release()
     }
 }
-    
